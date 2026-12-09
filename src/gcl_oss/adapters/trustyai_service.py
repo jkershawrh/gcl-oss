@@ -317,53 +317,61 @@ def normalize_trustyai_metric(
     statistic_value: float | None = None
     if contract.response_shape == "p-value":
         try:
-            result = _PValueDriftResponse.model_validate(response_payload)
+            drift_result = _PValueDriftResponse.model_validate(response_payload)
         except Exception as exc:
             raise TrustyAIServiceAdapterError(
                 "TrustyAI p-value drift response is invalid"
             ) from exc
-        measurement_value = result.p_value
-        measurement_threshold: float | None = result.alpha
+        measurement_value = drift_result.p_value
+        measurement_threshold: float | None = drift_result.alpha
         measurement_status = (
             MeasurementStatus.FAILED
-            if result.drift_detected
+            if drift_result.drift_detected
             else MeasurementStatus.PASSED
         )
-        statistic_value = result.value
+        statistic_value = drift_result.value
     elif contract.response_shape == "threshold":
-        try:
-            if contract.kind == TrustyAIMetricKind.DRIFT_JENSEN_SHANNON:
-                result = _JensenShannonResponse.model_validate(response_payload)
-                request_statistic = request_payload.get("statistic", "distance")
-                if request_statistic != result.statistic:
-                    raise TrustyAIServiceAdapterError(
-                        "Jensen-Shannon response statistic does not match request"
-                    )
-            else:
-                result = _ThresholdDriftResponse.model_validate(response_payload)
-        except TrustyAIServiceAdapterError:
-            raise
-        except Exception as exc:
-            raise TrustyAIServiceAdapterError(
-                "TrustyAI threshold drift response is invalid"
-            ) from exc
-        measurement_value = (
-            result.distance
-            if isinstance(result, _JensenShannonResponse)
-            and result.statistic == "distance"
-            else result.divergence
-            if isinstance(result, _JensenShannonResponse)
-            else result.value
-        )
-        measurement_threshold = result.threshold
-        measurement_status = (
-            MeasurementStatus.FAILED
-            if result.drift_detected
-            else MeasurementStatus.PASSED
-        )
+        if contract.kind == TrustyAIMetricKind.DRIFT_JENSEN_SHANNON:
+            try:
+                jensen_result = _JensenShannonResponse.model_validate(response_payload)
+            except Exception as exc:
+                raise TrustyAIServiceAdapterError(
+                    "TrustyAI threshold drift response is invalid"
+                ) from exc
+            if request_payload.get("statistic", "distance") != jensen_result.statistic:
+                raise TrustyAIServiceAdapterError(
+                    "Jensen-Shannon response statistic does not match request"
+                )
+            measurement_value = (
+                jensen_result.distance
+                if jensen_result.statistic == "distance"
+                else jensen_result.divergence
+            )
+            measurement_threshold = jensen_result.threshold
+            measurement_status = (
+                MeasurementStatus.FAILED
+                if jensen_result.drift_detected
+                else MeasurementStatus.PASSED
+            )
+        else:
+            try:
+                threshold_result = _ThresholdDriftResponse.model_validate(
+                    response_payload
+                )
+            except Exception as exc:
+                raise TrustyAIServiceAdapterError(
+                    "TrustyAI threshold drift response is invalid"
+                ) from exc
+            measurement_value = threshold_result.value
+            measurement_threshold = threshold_result.threshold
+            measurement_status = (
+                MeasurementStatus.FAILED
+                if threshold_result.drift_detected
+                else MeasurementStatus.PASSED
+            )
     else:
         try:
-            result = _FairnessResponse.model_validate(response_payload)
+            fairness_result = _FairnessResponse.model_validate(response_payload)
         except Exception as exc:
             raise TrustyAIServiceAdapterError(
                 "TrustyAI fairness response is invalid"
@@ -371,20 +379,20 @@ def normalize_trustyai_metric(
         expected_name = (
             "SPD" if contract.kind == TrustyAIMetricKind.FAIRNESS_SPD else "DIR"
         )
-        if result.name != expected_name:
+        if fairness_result.name != expected_name:
             raise TrustyAIServiceAdapterError(
                 "TrustyAI fairness response name does not match selected metric"
             )
-        measurement_value = result.value
+        measurement_value = fairness_result.value
         measurement_threshold = None
         measurement_status = (
             MeasurementStatus.FAILED
-            if result.thresholds.outside_bounds
+            if fairness_result.thresholds.outside_bounds
             else MeasurementStatus.PASSED
         )
         bounds = {
-            "lower": result.thresholds.lower_bound,
-            "upper": result.thresholds.upper_bound,
+            "lower": fairness_result.thresholds.lower_bound,
+            "upper": fairness_result.thresholds.upper_bound,
         }
 
     request_digest = _digest_bytes(request_bytes)
@@ -450,34 +458,23 @@ def normalize_trustyai_metric(
     )
 
 
-def _origin(url: str) -> tuple[str, str, int | None]:
-    parsed = urllib.parse.urlsplit(url)
-    return parsed.scheme.lower(), (parsed.hostname or "").lower(), parsed.port
+class _RedirectRefusingHandler(urllib.request.HTTPRedirectHandler):
+    """Refuse every redirect for the bounded metric-compute client.
 
-
-class _SameOriginRedirectHandler(urllib.request.HTTPRedirectHandler):
-    def __init__(self, allowed_origin: tuple[str, str, int | None]) -> None:
-        super().__init__()
-        self._allowed_origin = allowed_origin
+    urllib drops the POST body across every redirect, so even a same-origin
+    redirect would deliver an empty request to the metric endpoint. The metric
+    compute contract does not redirect, so redirects are refused with one
+    explicit reason instead of being conditionally allowed.
+    """
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
-        if code not in {307, 308}:
-            raise urllib.error.HTTPError(
-                req.full_url,
-                code,
-                "TrustyAI Service redirect would not preserve POST semantics",
-                headers,
-                fp,
-            )
-        if _origin(newurl) != self._allowed_origin:
-            raise urllib.error.HTTPError(
-                req.full_url,
-                code,
-                "TrustyAI Service redirect changed origin",
-                headers,
-                fp,
-            )
-        return super().redirect_request(req, fp, code, msg, headers, newurl)
+        raise urllib.error.HTTPError(
+            req.full_url,
+            code,
+            "TrustyAI Service redirects are not accepted",
+            headers,
+            fp,
+        )
 
 
 class TrustyAIServiceHTTPClient:
@@ -520,7 +517,7 @@ class TrustyAIServiceHTTPClient:
         context = ssl.create_default_context()
         if ca_file is not None:
             context.load_verify_locations(cafile=str(ca_file))
-        handlers: list[Any] = [_SameOriginRedirectHandler(_origin(self.base_url))]
+        handlers: list[Any] = [_RedirectRefusingHandler()]
         if parsed.scheme == "https":
             handlers.append(urllib.request.HTTPSHandler(context=context))
         self._opener = urllib.request.build_opener(*handlers)

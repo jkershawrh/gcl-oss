@@ -134,5 +134,5 @@ gcl-oss trustyai-live \
 ```
 
 The client requires HTTPS by default, accepts credentials only from a file, rejects
-cross-origin redirects and compressed responses, and bounds request and response
+redirects and compressed responses, and bounds request and response
 sizes.

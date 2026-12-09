@@ -16,7 +16,7 @@ from gcl_oss.adapters.trustyai_service import (
     TrustyAIServiceEvidenceSource,
     TrustyAIServiceHTTPClient,
     TrustyAIServiceTransportError,
-    _SameOriginRedirectHandler,
+    _RedirectRefusingHandler,
     metric_contract,
     normalize_trustyai_metric,
 )
@@ -346,32 +346,21 @@ def test_http_client_requires_tls_and_json_with_bounded_response() -> None:
         client.compute(TrustyAIMetricKind.DRIFT_KSTEST, {"modelId": "model"})
 
 
-def test_redirect_handler_allows_only_same_origin_method_preserving_redirects() -> None:
-    handler = _SameOriginRedirectHandler(("https", "trustyai.example", None))
+def test_redirect_handler_refuses_every_redirect() -> None:
+    # urllib drops POST bodies across every redirect, so the compute client
+    # refuses all of them: same-origin ones would silently send an empty
+    # request, cross-origin ones would leak credentials to a chosen host.
+    handler = _RedirectRefusingHandler()
     request = urllib.request.Request(
         BASE_URL + "/metrics/drift/kstest",
         data=b"{}",
         method="POST",
     )
 
-    with pytest.raises(urllib.error.HTTPError, match="preserve POST"):
-        handler.redirect_request(
-            request,
-            None,
-            302,
-            "Found",
-            {},
-            BASE_URL + "/other",
-        )
-    with pytest.raises(urllib.error.HTTPError, match="changed origin"):
-        handler.redirect_request(
-            request,
-            None,
-            307,
-            "Temporary Redirect",
-            {},
-            "https://attacker.example/other",
-        )
+    for newurl in (BASE_URL + "/moved", "https://attacker.example/moved"):
+        for code in (301, 302, 307, 308):
+            with pytest.raises(urllib.error.HTTPError, match="not accepted"):
+                handler.redirect_request(request, None, code, "Redirect", {}, newurl)
 
 class FakeClient:
     def __init__(self, response: dict) -> None:
