@@ -143,14 +143,19 @@ def _verification_problem(
     if not isinstance(verifications, list) or len(verifications) != len(artifacts):
         return "OCI content verification receipts are incomplete"
 
-    expected = [_artifact_identity(artifact) for artifact in artifacts]
-    observed = [_artifact_identity(verification) for verification in verifications]
-    if (
-        None in expected
-        or None in observed
-        or len(set(expected)) != len(expected)
-        or sorted(expected) != sorted(observed)
-    ):
+    expected: list[tuple[str, int, str, str, str]] = []
+    observed: list[tuple[str, int, str, str, str]] = []
+    for artifact in artifacts:
+        identity = _artifact_identity(artifact)
+        if identity is None:
+            return "OCI content verification receipts do not match the manifest"
+        expected.append(identity)
+    for verification in verifications:
+        identity = _artifact_identity(verification)
+        if identity is None:
+            return "OCI content verification receipts do not match the manifest"
+        observed.append(identity)
+    if len(set(expected)) != len(expected) or sorted(expected) != sorted(observed):
         return "OCI content verification receipts do not match the manifest"
 
     for verification in verifications:

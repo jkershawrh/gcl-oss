@@ -16,7 +16,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from gcl_oss.ports import (
     ArtifactVerificationReceipt,
@@ -377,7 +377,9 @@ class OCIRegistryVerifier:
                 "OCI manifest body and response media types do not match"
             )
 
-        descriptors: list[tuple[str, Mapping[str, Any]]] = []
+        descriptors: list[
+            tuple[Literal["config", "layer", "blob"], Mapping[str, Any]]
+        ] = []
         config = manifest.get("config")
         layers = manifest.get("layers")
         if not isinstance(config, Mapping) or not isinstance(layers, list):

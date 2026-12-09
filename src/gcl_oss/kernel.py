@@ -13,7 +13,9 @@ from gcl_oss.contracts import (
     DecisionPackage,
     EvidenceEnvelope,
     EvidenceReference,
+    FalsificationResult,
     FalsificationVerdict,
+    PolicyResult,
     ProposerIdentity,
     Scope,
     SignedDecisionPackage,
@@ -276,16 +278,16 @@ class GovernanceKernel:
             )
 
         known_evidence = {item.assurance.digest for item in evidence}
-        policy_results = []
+        policy_results: list[PolicyResult] = []
         for check in self._policy_checks:
-            result = await check.evaluate(evidence, scope)
-            if not set(result.evidence_refs).issubset(known_evidence):
+            policy_result = await check.evaluate(evidence, scope)
+            if not set(policy_result.evidence_refs).issubset(known_evidence):
                 raise ValueError("policy result references evidence outside the cycle")
-            policy_results.append(result)
+            policy_results.append(policy_result)
             proof_receipts.extend(
                 await self._record(
                     f"{EVENT_NAMESPACE}.policy.evaluated.v1alpha1",
-                    result,
+                    policy_result,
                     correlation_id,
                 )
             )
@@ -402,27 +404,27 @@ class GovernanceKernel:
                 + ", ".join(missing_checks)
             )
 
-        falsification_results = []
+        falsification_results: list[FalsificationResult] = []
         for check_id in definition.required_falsification_checks:
-            result = await self._falsification_checks[check_id].challenge(
+            falsification_result = await self._falsification_checks[check_id].challenge(
                 selected,
                 evidence,
                 scope,
                 now,
             )
-            if result.candidate_id != selected.id:
+            if falsification_result.candidate_id != selected.id:
                 raise ValueError(f"falsification check {check_id} returned the wrong candidate id")
-            if result.check_id != check_id:
+            if falsification_result.check_id != check_id:
                 raise ValueError(f"falsification check {check_id} returned the wrong check id")
-            if not set(result.evidence_refs).issubset(known_evidence):
+            if not set(falsification_result.evidence_refs).issubset(known_evidence):
                 raise ValueError(
                     f"falsification check {check_id} references evidence outside the cycle"
                 )
-            falsification_results.append(result)
+            falsification_results.append(falsification_result)
             proof_receipts.extend(
                 await self._record(
                     f"{EVENT_NAMESPACE}.falsification.completed.v1alpha1",
-                    result,
+                    falsification_result,
                     correlation_id,
                 )
             )
