@@ -5,7 +5,10 @@ from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 from importlib import resources
 
+import pytest
+
 import gcl_oss.cli as cli
+from gcl_oss.adapters.evalhub import EvalHubTransportError
 from gcl_oss.adapters.oci import OCI_DISTRIBUTION_VERIFIER
 from gcl_oss.cli import main
 from gcl_oss.ports import ArtifactVerificationReceipt, VerifiedArtifactContent
@@ -262,3 +265,37 @@ def test_trustyai_live_uses_token_file_and_authenticated_compute_response(
         "org.trustyai.service/provenance-mode"
     ] == "authenticated-compute-response"
     assert payload["proposal_receipt"]["execution_verified"] is False
+
+
+UNREACHABLE = [
+    "evalhub-live",
+    "--base-url",
+    "https://127.0.0.1:1",
+    "--job-id",
+    "job-1",
+    "--tenant",
+    "team-a",
+    "--namespace",
+    "models",
+    "--environment",
+    "test",
+]
+
+
+def test_live_transport_failure_prints_one_stderr_line(capsys) -> None:
+    assert main(UNREACHABLE) == 1
+
+    captured = capsys.readouterr()
+    error_lines = [line for line in captured.err.splitlines() if line.strip()]
+    assert len(error_lines) == 1
+    assert error_lines[0].startswith("gcl-oss evalhub-live:")
+    assert "EvalHubTransportError" in error_lines[0]
+    assert captured.out == ""
+
+
+def test_traceback_environment_variable_restores_full_errors(
+    monkeypatch,
+) -> None:
+    monkeypatch.setenv("GCL_OSS_TRACEBACK", "1")
+    with pytest.raises(EvalHubTransportError):
+        main(UNREACHABLE)

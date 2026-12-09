@@ -5,6 +5,7 @@ import asyncio
 import hashlib
 import json
 import os
+import sys
 import urllib.parse
 from collections.abc import Sequence
 from datetime import datetime, timedelta, timezone
@@ -591,8 +592,7 @@ def _parser() -> argparse.ArgumentParser:
     return parser
 
 
-def main(argv: Sequence[str] | None = None) -> int:
-    args = _parser().parse_args(argv)
+def _dispatch(args: argparse.Namespace) -> int:
     if args.command == "schemas":
         paths = write_schemas(args.output)
         print(json.dumps({"written": [str(path) for path in paths]}, indent=2))
@@ -647,3 +647,22 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(json.dumps(payload, indent=2, sort_keys=True))
         return 0
     raise AssertionError(f"unhandled command: {args.command}")
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    args = _parser().parse_args(argv)
+    try:
+        return _dispatch(args)
+    except Exception as exc:
+        # One failure boundary: adapter, transport, validation, and I/O errors
+        # print a single stderr line with the failure class so operators do
+        # not need to read a traceback. Governed rejections still print their
+        # JSON report on stdout and exit zero; only failures return exit 1.
+        # Set GCL_OSS_TRACEBACK=1 to re-raise and see the full traceback.
+        if os.environ.get("GCL_OSS_TRACEBACK"):
+            raise
+        print(
+            f"gcl-oss {args.command}: {type(exc).__name__}: {exc}",
+            file=sys.stderr,
+        )
+        return 1
