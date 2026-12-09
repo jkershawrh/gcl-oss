@@ -17,7 +17,10 @@ The architecture uses a small core with ports for evidence, deterministic policy
 
 Proposal acknowledgements cannot set `execution_verified=true`. Execution evidence enters later through an independent outcome source.
 
-The project begins with contracts and ports rather than copying the production proof implementation. Integrations translate upstream contracts at the edge.
+The project begins with contracts and ports. The portable contract models share
+lineage with the governed-cognitive-loop public project, refined vendor-neutral
+for the kernel; fleet actions, endpoints, deployment assumptions, and Git
+history are not carried over. Integrations translate upstream contracts at the edge.
 
 ## Consequences
 

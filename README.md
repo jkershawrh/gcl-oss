@@ -4,7 +4,7 @@ GCL OSS is a proposal-only governance kernel for systems that make consequential
 
 It defines portable contracts and extension ports for turning observations, evaluations, and forecasts into constrained, falsified, signed, and expiry-bounded proposals. A separate authority decides whether to authorize and execute them.
 
-This is a clean, vendor-neutral open source project. It does not copy the implementation or Git history of the [Governed Cognitive Loop production proof layer](https://github.com/jkershawrh/governed-cognitive-loop).
+It shares its core contract lineage with the public [governed-cognitive-loop](https://github.com/jkershawrh/governed-cognitive-loop) project by the same author under the same Apache-2.0 license, restated vendor-neutral for the kernel. It carries its own Git history and does not inherit the fleet production topology, actions, or deployment assumptions.
 
 ## Boundary
 
