@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import urllib.error
+import urllib.request
 from copy import deepcopy
 from datetime import timedelta
 from importlib import resources
@@ -15,6 +17,8 @@ from gcl_oss.adapters.evalhub import (
     EvalHubHTTPClient,
     EvalHubJobNotTerminalError,
     EvalHubTransportError,
+    _origin,
+    _SameOriginRedirectHandler,
     normalize_evalhub_job,
 )
 from gcl_oss.contracts import MeasurementStatus, Scope
@@ -245,6 +249,63 @@ def test_http_client_rejects_invalid_declared_response_size() -> None:
     client._opener = FakeOpener(FakeResponse(b"{}", content_length="not-a-number"))
     with pytest.raises(EvalHubTransportError, match="invalid Content-Length"):
         client.get_job("42")
+
+
+def test_http_client_limits_response_size_by_read_bytes_not_declared_length() -> None:
+    client = EvalHubHTTPClient(
+        "https://evalhub.example",
+        "team-a",
+        max_response_bytes=64,
+    )
+    payload = b"x" * 4096
+
+    # A server that declares a small Content-Length but streams more bytes.
+    client._opener = FakeOpener(FakeResponse(payload, content_length="10"))
+    with pytest.raises(EvalHubTransportError, match="exceeds configured limit"):
+        client.get_job("42")
+
+    # A chunked server that declares no Content-Length at all.
+    client._opener = FakeOpener(FakeResponse(payload))
+    with pytest.raises(EvalHubTransportError, match="exceeds configured limit"):
+        client.get_job("42")
+
+
+def test_redirect_handler_pins_the_request_origin() -> None:
+    handler = _SameOriginRedirectHandler(_origin("https://evalhub.example"))
+    request = urllib.request.Request(
+        "https://evalhub.example/api/v1/evaluations/jobs/42",
+        method="GET",
+    )
+
+    with pytest.raises(urllib.error.HTTPError, match="changed origin"):
+        handler.redirect_request(
+            request,
+            None,
+            302,
+            "Found",
+            {},
+            "https://attacker.example/api/v1/evaluations/jobs/42",
+        )
+    # A different port is still a different origin.
+    with pytest.raises(urllib.error.HTTPError, match="changed origin"):
+        handler.redirect_request(
+            request,
+            None,
+            302,
+            "Found",
+            {},
+            "https://evalhub.example:8443/api/v1/evaluations/jobs/42",
+        )
+    followed = handler.redirect_request(
+        request,
+        None,
+        302,
+        "Found",
+        {},
+        "https://evalhub.example/api/v1/evaluations/jobs/42-alt",
+    )
+    assert followed is not None
+    assert followed.full_url.endswith("42-alt")
 
 
 class FakeClient:

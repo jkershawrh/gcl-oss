@@ -5,7 +5,9 @@ import base64
 import hashlib
 import json
 import threading
+import urllib.error
 import urllib.parse
+import urllib.request
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -17,6 +19,7 @@ import pytest
 from gcl_oss.adapters.oci import (
     OCIArtifactVerificationError,
     OCIRegistryVerifier,
+    _SameOriginRedirectHandler,
     parse_oci_reference,
 )
 from gcl_oss.ports import ArtifactVerificationRequest
@@ -301,3 +304,41 @@ def test_rejects_token_realm_host_that_is_not_explicitly_allowed() -> None:
             asyncio.run(verifier(port).verify(request(port, fixture)))
 
     assert len(requests) == 1
+
+
+def test_redirect_handler_rejects_origin_changes() -> None:
+    handler = _SameOriginRedirectHandler()
+    request = urllib.request.Request(
+        "https://registry.example/v2/demo/artifact/manifests/" + "a" * 71,
+        method="GET",
+    )
+
+    with pytest.raises(urllib.error.HTTPError, match="redirect changed origin"):
+        handler.redirect_request(
+            request,
+            None,
+            302,
+            "Found",
+            {},
+            "https://cdn.example/v2/demo/artifact/blobs/x",
+        )
+    # A scheme or port change is still an origin change.
+    with pytest.raises(urllib.error.HTTPError, match="redirect changed origin"):
+        handler.redirect_request(
+            request,
+            None,
+            302,
+            "Found",
+            {},
+            "http://registry.example/v2/demo/artifact/blobs/x",
+        )
+    followed = handler.redirect_request(
+        request,
+        None,
+        302,
+        "Found",
+        {},
+        "https://registry.example/v2/demo/artifact/blobs/sha256:" + "b" * 64,
+    )
+    assert followed is not None
+    assert "blobs" in followed.full_url
