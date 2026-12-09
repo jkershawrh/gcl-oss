@@ -3,6 +3,8 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import threading
+from collections import OrderedDict
 from collections.abc import Callable, Sequence
 from datetime import datetime, timedelta, timezone
 from enum import Enum
@@ -61,17 +63,37 @@ class KernelResult(BaseModel):
 
 
 class InMemoryReplayCache:
-    def __init__(self) -> None:
-        self._results: dict[str, KernelResult] = {}
+    """Bounded process-local LRU cache for completed cycle results.
+
+    Concurrent retries stay deduplicated while their cycles are hot. A cycle
+    evicted from the cache is recomputed and re-delivered on a later retry, so
+    hosts that need strict process-lifetime deduplication must size the
+    capacity accordingly or provide the durable idempotency port from the
+    roadmap. Distributed hosts must provide equivalent durable idempotency
+    before running multiple kernel instances.
+    """
+
+    def __init__(self, capacity: int = 4096) -> None:
+        if capacity <= 0:
+            raise ValueError("replay cache capacity must be positive")
+        self._capacity = capacity
+        self._results: OrderedDict[str, KernelResult] = OrderedDict()
+        self._guard = threading.Lock()
 
     def get(self, cycle_key: str) -> KernelResult | None:
-        result = self._results.get(cycle_key)
-        if result is None:
-            return None
-        return result.model_copy(update={"replayed": True})
+        with self._guard:
+            result = self._results.get(cycle_key)
+            if result is None:
+                return None
+            self._results.move_to_end(cycle_key)
+            return result.model_copy(update={"replayed": True})
 
     def put(self, result: KernelResult) -> None:
-        self._results[result.cycle_key] = result.model_copy(update={"replayed": False})
+        with self._guard:
+            self._results[result.cycle_key] = result.model_copy(update={"replayed": False})
+            self._results.move_to_end(result.cycle_key)
+            while len(self._results) > self._capacity:
+                self._results.popitem(last=False)
 
 
 def _evidence_sort_key(item: EvidenceEnvelope) -> tuple[str, ...]:
@@ -149,6 +171,7 @@ class GovernanceKernel:
         )
         self._decision_ttl = decision_ttl
         self._clock = clock or (lambda: datetime.now(timezone.utc))
+        self._run_lock_guard = threading.Lock()
         self._run_locks: dict[asyncio.AbstractEventLoop, asyncio.Lock] = {}
 
     async def _record(
@@ -201,7 +224,18 @@ class GovernanceKernel:
         # proposal twice. Distributed hosts must provide equivalent durable
         # idempotency before running multiple kernel instances.
         loop = asyncio.get_running_loop()
-        lock = self._run_locks.setdefault(loop, asyncio.Lock())
+        with self._run_lock_guard:
+            lock = self._run_locks.get(loop)
+            if lock is None:
+                # Drop locks for loops that have closed so short-lived callers
+                # (one asyncio.run per cycle) cannot grow the map without bound.
+                self._run_locks = {
+                    candidate_loop: candidate_lock
+                    for candidate_loop, candidate_lock in self._run_locks.items()
+                    if not candidate_loop.is_closed()
+                }
+                lock = asyncio.Lock()
+                self._run_locks[loop] = lock
         async with lock:
             return await self._run_once(evidence, scope=scope)
 

@@ -34,7 +34,13 @@ from gcl_oss.contracts import (
     Scope,
     Subject,
 )
-from gcl_oss.kernel import GovernanceKernel, KernelStatus, cycle_key_for
+from gcl_oss.kernel import (
+    GovernanceKernel,
+    InMemoryReplayCache,
+    KernelResult,
+    KernelStatus,
+    cycle_key_for,
+)
 from gcl_oss.ports import Plan, ProposalReceipt, ProposalStatus
 
 NOW = datetime(2026, 8, 31, 12, 0, tzinfo=timezone.utc)
@@ -151,6 +157,47 @@ def test_exact_replay_returns_cached_result_without_second_delivery() -> None:
     assert second.cycle_key == first.cycle_key
     assert len(sink.packages) == 1
     assert len(proof.entries) == 6
+
+
+def cached_result(character: str) -> KernelResult:
+    return KernelResult(
+        status=KernelStatus.REJECTED,
+        cycle_key="sha256:" + character * 64,
+        correlation_id=f"corr-{character}",
+    )
+
+
+def test_replay_cache_evicts_least_recently_used_entries() -> None:
+    cache = InMemoryReplayCache(capacity=2)
+    one = cached_result("a")
+    two = cached_result("b")
+    three = cached_result("c")
+
+    cache.put(one)
+    cache.put(two)
+    refreshed = cache.get(one.cycle_key)
+    assert refreshed is not None and refreshed.replayed is True
+    cache.put(three)
+
+    assert cache.get(two.cycle_key) is None
+    assert cache.get(one.cycle_key) is not None
+    assert cache.get(three.cycle_key) is not None
+
+    with pytest.raises(ValueError, match="capacity"):
+        InMemoryReplayCache(capacity=0)
+
+
+def test_kernel_does_not_retain_locks_for_closed_event_loops() -> None:
+    kernel, sink, _, _ = components()
+    item = evidence()
+
+    asyncio.run(kernel.run([item], scope=SCOPE))
+    asyncio.run(kernel.run([item], scope=SCOPE))
+
+    # Two separate (now closed) event loops drove the kernel, but the lock map
+    # retains only the most recent loop instead of growing without bound.
+    assert len(kernel._run_locks) == 1
+    assert len(sink.packages) == 1
 
 
 def test_concurrent_replay_delivers_only_once() -> None:
